@@ -14,6 +14,10 @@ on:
         description: "Publish even when this day is live already"
         type: boolean
         default: false
+      last_try:
+        description: "Fail when the prices are not complete, instead of leaving it to a later run"
+        type: boolean
+        default: false
 
 concurrency:
   group: picks
@@ -64,7 +68,7 @@ jobs:
         working-directory: src/chart_taste
         env:
           FORCE: ${{ inputs.force && '--force' || '' }}
-          LAST_TRY: ${{ github.event.schedule == '10 3 * * 2-6' || github.event_name == 'workflow_dispatch' }}
+          LAST_TRY: ${{ github.event.schedule == '10 3 * * 2-6' || inputs.last_try }}
         run: |
           code=0
           python -W ignore cloud/build.py --push $FORCE > "$RUNNER_TEMP/log" 2>&1 || code=$?
