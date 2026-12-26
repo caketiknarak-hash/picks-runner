@@ -1,0 +1,84 @@
+name: Update picks page
+
+# Starts the build of one web page. The code is in a private repo, read with a read-only deploy key.
+# Runs only on a schedule or by hand, never on a pull request: the keys must not reach other people's code.
+# The US market closes at 20:00 or 21:00 UTC. Three tries; a try does nothing when the page is up to date.
+on:
+  schedule:
+    - cron: "20 22 * * 1-5"
+    - cron: "40 0 * * 2-6"
+    - cron: "10 3 * * 2-6"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Publish even when this day is live already"
+        type: boolean
+        default: false
+
+concurrency:
+  group: picks
+  cancel-in-progress: false
+
+permissions:
+  contents: write     # only for last_run.txt in this repo
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      PYTHONIOENCODING: utf-8
+      PYTHONDONTWRITEBYTECODE: "1"
+      BOARD_REMOTE: git@github.com:caketiknarak-hash/momentum-board.git
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: runner
+
+      - uses: actions/checkout@v4
+        with:
+          repository: caketiknarak-hash/stock-scanner
+          ref: master
+          path: src
+          ssh-key: ${{ secrets.CODE_READ_KEY }}
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - run: pip install -q yfinance==1.3.0 pandas==3.0.2 numpy==2.4.4 scipy==1.17.1 pyarrow requests lxml html5lib tzdata
+
+      - name: Key for the page repo
+        env:
+          KEY: ${{ secrets.PAGE_WRITE_KEY }}
+        run: |
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$KEY" > ~/.ssh/page)
+          ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
+          printf 'Host github.com\n  IdentityFile ~/.ssh/page\n  IdentitiesOnly yes\n' > ~/.ssh/config
+          chmod 600 ~/.ssh/config
+
+      # This log is public, the code is not: only short status lines are shown
+      - name: Build and publish
+        working-directory: src/chart_taste
+        env:
+          FORCE: ${{ inputs.force && '--force' || '' }}
+          LAST_TRY: ${{ github.event.schedule == '10 3 * * 2-6' || github.event_name == 'workflow_dispatch' }}
+        run: |
+          code=0
+          python -W ignore cloud/build.py --push $FORCE > "$RUNNER_TEMP/log" 2>&1 || code=$?
+          grep -E '^(stocks [0-9]|prices |already live|published|push refused|SEC away|[a-z]+/[a-z_]+\.py [0-9]+s)' "$RUNNER_TEMP/log" || true
+          if [ "$code" = 75 ] && [ "$LAST_TRY" != true ]; then echo "::notice::prices not complete yet, the next run tries again"; exit 0; fi
+          if [ "$code" != 0 ]; then grep -oE '^[A-Za-z_.]*(Error|Exception)' "$RUNNER_TEMP/log" | tail -1 || true; exit "$code"; fi
+
+      # GitHub switches a schedule off after 60 days without a commit in the repo
+      - name: Note the run
+        if: success()
+        working-directory: runner
+        run: |
+          date -u +%G-W%V > last_run.txt
+          git add last_run.txt
+          git diff --cached --quiet && exit 0
+          git -c user.name=picks -c user.email=picks@users.noreply.github.com commit -q -m "ran"
+          git push -q
